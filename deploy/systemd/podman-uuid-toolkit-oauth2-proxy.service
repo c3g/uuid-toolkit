@@ -1,0 +1,47 @@
+[Unit]
+Description=Podman UUID-Toolkit oauth2-proxy
+Wants=network-online.target
+After=network-online.target podman-uuid-toolkit-pod.service
+BindsTo=podman-uuid-toolkit-pod.service
+RequiresMountsFor=%t/containers
+
+[Service]
+Environment=PODMAN_SYSTEMD_UNIT=%n
+Restart=on-failure
+TimeoutStopSec=70
+ExecStartPre=/bin/rm -f %t/%n.ctr-id
+ExecStart=/usr/bin/podman run \
+	--cidfile=%t/%n.ctr-id \
+	--cgroups=no-conmon \
+	--rm \
+	--sdnotify=conmon \
+	-d \
+	--replace \
+	--name uuid-toolkit-oauth2-proxy \
+	--pod-id-file %t/podman-uuid-toolkit-pod.pod-id \
+	--secret UUID_TOOLKIT_OAUTH2_CLIENT_SECRET,type=env,target=OAUTH2_PROXY_CLIENT_SECRET \
+	--secret UUID_TOOLKIT_OAUTH2_COOKIE_SECRET,type=env,target=OAUTH2_PROXY_COOKIE_SECRET \
+	-e OAUTH2_PROXY_PROVIDER=oidc \
+	-e OAUTH2_PROXY_OIDC_ISSUER_URL=https://test.cilogon.org \
+	-e OAUTH2_PROXY_CLIENT_ID=cilogon:oa4mp,2012:/client_id/506e9df299b6b295770f1520f34edae2 \
+	-e OAUTH2_PROXY_REDIRECT_URL=https://uuid-toolkit.c3g-app.sd4h.ca/oauth2/callback \
+	-e OAUTH2_PROXY_EMAIL_DOMAINS=* \
+	-e "OAUTH2_PROXY_SCOPE=openid email profile org.cilogon.userinfo" \
+	-e OAUTH2_PROXY_OIDC_GROUPS_CLAIM=groups \
+	-e OAUTH2_PROXY_PASS_USER_HEADERS=true \
+	-e OAUTH2_PROXY_PASS_AUTHORIZATION_HEADER=true \
+	-e OAUTH2_PROXY_API_ROUTES=^/api/ \
+	-e OAUTH2_PROXY_PROVIDER_DISPLAY_NAME=CILogon \
+	-e OAUTH2_PROXY_BANNER=UUID-Toolkit \
+	-e OAUTH2_PROXY_CUSTOM_SIGN_IN_LOGO=- \
+	"-e OAUTH2_PROXY_FOOTER=<a href=\"https://test.cilogon.org/logout/\">Also sign out of CILogon</a>" \
+	-e OAUTH2_PROXY_COOKIE_REFRESH=15m \
+	-e OAUTH2_PROXY_UPSTREAMS=http://127.0.0.1:8000 \
+	-e OAUTH2_PROXY_HTTP_ADDRESS=0.0.0.0:4180 \
+	quay.io/oauth2-proxy/oauth2-proxy:v7.15.6
+ExecStop=/usr/bin/podman stop --ignore --cidfile=%t/%n.ctr-id
+ExecStopPost=/usr/bin/podman rm -f --ignore --cidfile=%t/%n.ctr-id
+Type=notify
+
+[Install]
+WantedBy=default.target

@@ -94,7 +94,7 @@ oauth2-proxy, the app and OPA run in one podman pod that publishes only oauth2-p
 
 - `Containerfile` — multi-stage build: Node/Vite compiles the frontend, then a Python runtime image serves both the built assets and the FastAPI backend
 - `compose.yml` — local stack shaped like production: PostgreSQL, a one-shot `db-init` step, and oauth2-proxy + app + OPA sharing one network namespace
-- `deploy/README.md` — production pod, secrets and commands for the webapp VM
+- `deploy/` — production runbook (`README.md`), the deployed systemd units and nginx block
 - `.github/workflows/` — automated tests, and image publish to GHCR on a published GitHub Release
 
 ## Features
@@ -124,7 +124,7 @@ oauth2-proxy, the app and OPA run in one podman pod that publishes only oauth2-p
 
 ## Deployment
 
-Production runs on the shared C3G webapp VM as one podman pod (oauth2-proxy, app, OPA). See **[deploy/README.md](deploy/README.md)** for secrets, commands and post-deploy checks. Publishing a GitHub Release ships a new image.
+Production runs at https://uuid-toolkit.c3g-app.sd4h.ca, on the shared C3G webapp VM as one podman pod (oauth2-proxy, app, OPA) behind the `web` nginx. See **[deploy/README.md](deploy/README.md)** for the deployed units and nginx block, secrets, updates and post-deploy checks. Publishing a GitHub Release builds a new image; the VM picks it up at its nightly auto-update.
 
 ### Local stack (Podman Compose)
 

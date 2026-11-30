@@ -1,0 +1,28 @@
+[Unit]
+Description=Podman UUID-Toolkit pod (oauth2-proxy + app + OPA)
+Wants=network-online.target podman-uuid-toolkit-opa.service podman-uuid-toolkit-oauth2-proxy.service podman-uuid-toolkit-app.service
+After=network-online.target
+RequiresMountsFor=%t/containers
+
+[Service]
+Environment=PODMAN_SYSTEMD_UNIT=%n
+Restart=on-failure
+TimeoutStopSec=70
+# Publishes oauth2-proxy's port only. Never publish the app's 8000 or OPA's 8181.
+ExecStartPre=/usr/bin/podman pod create \
+	--infra-conmon-pidfile %t/podman-uuid-toolkit-pod.pid \
+	--pod-id-file %t/podman-uuid-toolkit-pod.pod-id \
+	--exit-policy=stop \
+	--replace \
+	--name uuid-toolkit \
+	--infra-name uuid-toolkit-infra \
+	--network slirp4netns:allow_host_loopback=true \
+	-p 8008:4180
+ExecStart=/usr/bin/podman pod start --pod-id-file %t/podman-uuid-toolkit-pod.pod-id
+ExecStop=/usr/bin/podman pod stop --ignore --pod-id-file %t/podman-uuid-toolkit-pod.pod-id -t 10
+ExecStopPost=/usr/bin/podman pod rm --ignore -f --pod-id-file %t/podman-uuid-toolkit-pod.pod-id
+PIDFile=%t/podman-uuid-toolkit-pod.pid
+Type=forking
+
+[Install]
+WantedBy=default.target
