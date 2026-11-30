@@ -58,12 +58,19 @@ export async function apiRequest(
 
   /*Checking for other errors and displaying error instead of crashing */
   if (!response.ok) {
-    const message = getErrorMessage(
-      data,
-      `Request failed with status ${response.status}.`
-    );
+    // oauth2-proxy answers an expired session with a bare 401; AuthContext
+    // redirects to login on page load, later calls just say so.
+    const message = response.status === 401
+      ? "Your session has expired. Reload the page to sign in again."
+      : getErrorMessage(
+        data,
+        `Request failed with status ${response.status}.`
+      );
 
-    throw new Error(message);
+    const error = new Error(message);
+    error.status = response.status;
+
+    throw error;
   }
 
   return data;

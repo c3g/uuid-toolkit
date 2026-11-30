@@ -7,7 +7,7 @@ function Topbar(){
     return(
         <header className="topbar">
             <div>
-                <strong>UUIDinator / Dashboard</strong>
+                <strong>UUID-Toolkit / Dashboard</strong>
             </div>
 
             <div className="topbar-user">

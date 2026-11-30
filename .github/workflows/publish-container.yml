@@ -1,9 +1,11 @@
 name: Publish Container
 
+# A published GitHub Release is what ships (web-app-template's default):
+# the image is tagged `latest`, which the webapp VM's podman auto-update
+# polls, and with the release tag (e.g. v1.2.3) as a named rollback target.
 on:
-  push:
-    branches:
-      - main
+  release:
+    types: [published]
 
 env:
   REGISTRY: ghcr.io
@@ -22,13 +24,18 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Install QEMU for the arm64 build
+        run: |
+          sudo apt-get update
+          sudo apt-get install --fix-missing qemu-user-static
+
       - name: Build container image
         uses: redhat-actions/buildah-build@v2
         with:
           image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          tags: latest
+          tags: latest ${{ github.event.release.tag_name }}
           containerfiles: ./Containerfile
-          archs: amd64
+          archs: amd64,arm64
 
       - name: Push container image
         uses: redhat-actions/push-to-registry@v2
@@ -37,4 +44,4 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
           registry: ${{ env.REGISTRY }}
           image: ${{ env.IMAGE_NAME }}
-          tags: latest
+          tags: latest ${{ github.event.release.tag_name }}

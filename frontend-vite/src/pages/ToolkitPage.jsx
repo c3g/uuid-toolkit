@@ -137,6 +137,7 @@ function ToolkitPage() {
 
             if (!cancelled) {
                 setProjects([]);
+                setError(error.message);
             }
         } finally {
             if (!cancelled) {

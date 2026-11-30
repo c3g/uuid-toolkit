@@ -1,3 +1,15 @@
+# Local stack shaped like production (see deploy/README.md):
+# oauth2-proxy, the app and OPA share one network namespace, the way they
+# share a podman pod in production. Only oauth2-proxy's port 4180 is
+# published; the app and OPA are reachable only from inside.
+#
+# Needs .env.podman-test (based on .env.example) with a COmanage client whose
+# redirect URI is http://localhost:4180/oauth2/callback, and a checkout of
+# c3g-opa-policies (OPA_POLICY_DIR, default ../c3g-opa-policies/uuid_toolkit).
+#
+#   podman compose -f compose.yml up -d
+#   open http://localhost:4180
+
 services:
   uuid-postgres:
     image: docker.io/library/postgres:17
@@ -41,6 +53,55 @@ services:
         condition: service_healthy
 
 
+  # Owns the shared network namespace and its one published port.
+  oauth2-proxy:
+    image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6
+
+    env_file:
+      - .env.podman-test
+
+    environment:
+      OAUTH2_PROXY_PROVIDER: oidc
+      OAUTH2_PROXY_EMAIL_DOMAINS: "*"
+      # CILogon releases the groups claim only with org.cilogon.userinfo.
+      OAUTH2_PROXY_SCOPE: openid email profile org.cilogon.userinfo
+      OAUTH2_PROXY_OIDC_GROUPS_CLAIM: groups
+      OAUTH2_PROXY_PASS_USER_HEADERS: "true"
+      # ID token as "Authorization: Bearer", read by the app for the display name only.
+      OAUTH2_PROXY_PASS_AUTHORIZATION_HEADER: "true"
+      OAUTH2_PROXY_API_ROUTES: "^/api/"
+      # oauth2-proxy's own sign-in page is the app's landing page when signed out.
+      OAUTH2_PROXY_PROVIDER_DISPLAY_NAME: CILogon
+      OAUTH2_PROXY_BANNER: UUID-Toolkit
+      OAUTH2_PROXY_CUSTOM_SIGN_IN_LOGO: "-"
+      OAUTH2_PROXY_FOOTER: <a href="https://test.cilogon.org/logout/">Also sign out of CILogon</a>
+      OAUTH2_PROXY_COOKIE_REFRESH: 15m
+      OAUTH2_PROXY_UPSTREAMS: http://127.0.0.1:8000
+      OAUTH2_PROXY_HTTP_ADDRESS: 0.0.0.0:4180
+
+    ports:
+      - "4180:4180"
+
+
+  opa:
+    image: docker.io/openpolicyagent/opa:1.22.4
+
+    network_mode: service:oauth2-proxy
+
+    volumes:
+      - ${OPA_POLICY_DIR:-../c3g-opa-policies/uuid_toolkit}:/policy:ro,Z
+
+    command:
+      [
+        "run",
+        "--server",
+        "--addr",
+        "127.0.0.1:8181",
+        "--watch",
+        "/policy",
+      ]
+
+
   app:
     build:
       context: .
@@ -48,15 +109,18 @@ services:
 
     image: localhost/uuid-toolkit:compose
 
+    network_mode: service:oauth2-proxy
+
     env_file:
       - .env.podman-test
-
-    ports:
-      - "8000:8000"
 
     depends_on:
       db-init:
         condition: service_completed_successfully
+      oauth2-proxy:
+        condition: service_started
+      opa:
+        condition: service_started
 
     healthcheck:
       test:

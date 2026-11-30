@@ -155,14 +155,13 @@ class IdentifierRegistry(Base):
 
 class User(Base):
     """
-    Store one person enrolled to use the application.
+    Record one person who has signed in to the application.
 
-    Logging in through CILogon proves who someone is, but it does not by
-    itself grant access. A row must already exist here before that identity
-    is allowed into the app. An admin creates the row using the person's
-    email; ``cilogon_sub`` starts empty and is filled in automatically the
-    first time that person logs in successfully, after which lookups use
-    ``cilogon_sub`` as the authoritative identity key.
+    A mirror of who has used the app, never a gate: access is decided by
+    OPA on every request (``app/core/authorization.py``). ``GET /api/auth/me``
+    creates or updates the row by ``email``. ``cilogon_sub`` was the identity
+    key of the earlier in-app CILogon login; it is no longer written, and is
+    kept so a rollback to that login still matches existing rows.
 
     ``role`` is a plain string rather than a database enum so a future
     finer-grained groups feature is not blocked by a schema change.
@@ -171,12 +170,8 @@ class User(Base):
     -------------------------------------
     - ``db/user_repository.py`` contains the queries and writes for this
       table.
-    - ``app/core/oidc.py`` looks up and binds ``cilogon_sub`` during the
-      login callback.
-    - ``app/core/auth_dependencies.py`` loads the current user on every
-      protected request using ``id``.
-    - ``app/api/users.py`` exposes admin-only enrollment management.
-    - ``scripts/seed_admin.py`` creates the first admin account directly.
+    - ``app/api/auth.py`` keeps the mirror in sync.
+    - ``app/api/users.py`` lists the rows for the admin-only Users page.
     """
 
     __tablename__ = "users"

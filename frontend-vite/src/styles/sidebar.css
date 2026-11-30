@@ -19,6 +19,8 @@ Side bar styling
   justify-content: space-between;
 }
 .sidebar-brand{
+  color: inherit;
+  text-decoration: none;
   display:flex;
   align-items: center;
   gap:10px;
@@ -106,83 +108,3 @@ Side bar styling
   color: #e5eef9;
   font-weight: 700;
 }
-
-
-.sidebar-bottom {
-  margin-top: 32px;
-}
-
-.contact-card {
-  padding: 16px;
-  border-radius: 14px;
-
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.18);
-
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
-}
-
-.contact-title {
-  margin: 0 0 6px 0;
-  color: white;
-  font-size: 15px;
-  font-weight: 700;
-}
-
-.contact-text {
-  margin: 0 0 14px 0;
-  color: #dbeafe;
-  font-size: 13px;
-  line-height: 1.4;
-}
-
-.contact-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-
-  width: 100%;
-  padding: 10px 12px;
-
-  border-radius: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.28);
-
-  background: rgba(255, 255, 255, 0.12);
-  color: white;
-
-  text-decoration: none;
-  font-size: 14px;
-  font-weight: 700;
-
-  cursor: pointer;
-  transition: background 0.2s ease, transform 0.1s ease;
-}
-
-.contact-button:hover {
-  background: rgba(255, 255, 255, 0.2);
-}
-
-.contact-button:active {
-  transform: translateY(1px);
-}
-
-.developer-credit{
-  margin: 8px 0 0 0;
-  text-align: center;
-  color: rgba(255,255,255,0.55);
-  font-size: 11px;
-  font-weight:500;
-}
-
-.developer-credit-link {
-  color: inherit;
-  text-decoration: underline;
-  text-decoration-color: rgba(255,255,255,0.3);
-  text-underline-offset: 2px;
-}
-
-.developer-credit-link:hover {
-  color: rgba(255,255,255,0.85);
-  text-decoration-color: rgba(255,255,255,0.6);
-}
-
