@@ -24,10 +24,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install QEMU for the arm64 build
-        run: |
-          sudo apt-get update
-          sudo apt-get install --fix-missing qemu-user-static
+      # Registers QEMU binfmt handlers so buildah can build the arm64 image.
+      # (apt's qemu-user-static is gone from the Ubuntu 26.04 runners.)
+      - name: Set up QEMU for the arm64 build
+        uses: docker/setup-qemu-action@v3
 
       - name: Build container image
         uses: redhat-actions/buildah-build@v2
