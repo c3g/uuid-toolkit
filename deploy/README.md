@@ -2,42 +2,45 @@
 
 uuid-toolkit is a **Tier 3a** app in the C3G
 [web-app-template](https://github.com/c3g/web-app-template) sense: oauth2-proxy logs people in
-against COmanage, and an OPA sidecar decides every request. All three run in one podman pod.
-The pod publishes **only oauth2-proxy's port**.
+against COmanage, and an OPA sidecar decides every request. All three run in one podman pod
+on the shared webapp VM, behind the shared nginx. The pod publishes **only oauth2-proxy's
+port**.
 
 ```
-nginx ──► pod "uuid-toolkit" (publishes 4180 only)
-            ├─ oauth2-proxy   0.0.0.0:4180   login, X-Forwarded-* headers
-            ├─ app            127.0.0.1:8000 FastAPI + built React app
-            └─ OPA            127.0.0.1:8181 policy uuid_toolkit.authz
+browser ──► nginx (TLS, uuid-toolkit.c3g-app.sd4h.ca)
+              └─► <app-host>:<host-port> ──► pod "uuid-toolkit"
+                    ├─ oauth2-proxy   0.0.0.0:4180   login, X-Forwarded-* headers
+                    ├─ app            127.0.0.1:8000 FastAPI + built React app
+                    └─ OPA            127.0.0.1:8181 policy uuid_toolkit.authz
 ```
 
-The systemd units follow `for-maintainers.md` in web-app-template. This page lists what is
-specific to this app.
+Production runs at **https://uuid-toolkit.c3g-app.sd4h.ca** (since release v1.0.0). The files
+deployed are in this folder, with internal values replaced by placeholders (`<app-host>`,
+`<host-port>`, `<policy-dir>`):
 
-> These commands have not been run on the webapp VM yet. Check them on first deploy, and update
-> this page with whatever actually worked.
+- `systemd/`: the four user units (pod, OPA, oauth2-proxy, app), enabled so they start at
+  boot.
+- `nginx/uuid-toolkit.conf`: the server block on the shared nginx.
+
+Change those files here first, then copy them to the hosts. Host names, ports, accounts, paths
+and how to reach the hosts are in the private runbook, not in this public repo.
 
 ## Never publish the app's port
 
-The app trusts the `X-Forwarded-Email` / `-User` / `-Groups` headers. That is only safe because
-nothing but oauth2-proxy can reach the app. The app listens on `127.0.0.1` inside the pod (see
-`Containerfile`), and the pod publishes 4180 only. If port 8000 is ever published, anyone who
-can reach it can claim to be an admin.
+The app trusts the `X-Forwarded-Email` / `-User` / `-Groups` headers and the forwarded ID token.
+That is only safe because nothing but oauth2-proxy can reach the app. The app listens on
+`127.0.0.1` inside the pod (see `Containerfile`), and the pod publishes oauth2-proxy's 4180
+only. If port 8000 is ever published, anyone who can reach it can claim to be an admin. nginx
+also clears those headers from client requests, as a second layer.
 
-## Before the first deploy
+## What it needs
 
-1. **COmanage**: register an OIDC client for this app with redirect URI
-   `https://<app>.c3g-app.sd4h.ca/oauth2/callback`, with the `groups` claim released.
-2. **Groups**: `c3g-opa-policies/uuid_toolkit/data.json` names `uuid-toolkit-admins` and
-   `uuid-toolkit-members` (plain CO groups, made on the COmanage test registry). The registry
-   that serves production must have groups with exactly these names in the `groups` claim, or
-   **everyone gets a 403**.
-3. **Policy bundle**: publish the `uuid_toolkit` bundle (`opa build -b uuid_toolkit/ --ignore
-   authz_test.rego`) to an endpoint the VM can poll. This is `<bundle URL>` below.
-4. **Postgres**: create the database and role as in `for-maintainers.md`.
-
-## Secrets
+| What | Value |
+|---|---|
+| Login | COmanage test registry (issuer `https://test.cilogon.org`), one OIDC client with callback `https://uuid-toolkit.c3g-app.sd4h.ca/oauth2/callback` and the `groups` claim |
+| Groups | `uuid-toolkit-admins`, `uuid-toolkit-members` (plain CO groups); names must match `c3g-opa-policies/uuid_toolkit/data.json`, or everyone gets a 403 |
+| Policy | `authz.rego` and `data.json` from `c3g-opa-policies/uuid_toolkit/`, in `<policy-dir>`, which OPA watches (until the policy bundle CI publishes bundles OPA can poll) |
+| Database | PostgreSQL database `uuid_toolkit` with its own role and a connection limit; the pod reaches the VM's Postgres at `10.0.2.2` (slirp4netns `allow_host_loopback`) |
 
 | Podman secret | Target env var | Container |
 |---|---|---|
@@ -45,55 +48,43 @@ can reach it can claim to be an admin.
 | `UUID_TOOLKIT_OAUTH2_CLIENT_SECRET` | `OAUTH2_PROXY_CLIENT_SECRET` | oauth2-proxy |
 | `UUID_TOOLKIT_OAUTH2_COOKIE_SECRET` | `OAUTH2_PROXY_COOKIE_SECRET` | oauth2-proxy |
 
-`DATABASE_URL` looks like
-`postgresql+psycopg://uuid_toolkit:<pw>@10.0.2.2:5432/uuid_toolkit`. The cookie secret is 32
-random bytes, base64-encoded.
+`DATABASE_URL` looks like `postgresql+psycopg://uuid_toolkit:<pw>@10.0.2.2:5432/uuid_toolkit`.
+The cookie secret is 32 random bytes, base64url. Keep the source of each secret in root-only
+files and create the podman secrets from them (`podman secret create NAME -` reads only from a
+pipe).
 
-## Commands
+## First deploy
 
-```bash
-podman pod create --name uuid-toolkit \
-	--network slirp4netns:allow_host_loopback=true \
-	-p <public-port>:4180
+1. **Database**: create the role (`LOGIN`, with a connection limit) and the database owned by
+   it; `REVOKE CONNECT … FROM PUBLIC`, `GRANT CONNECT` to the role.
+2. **Secrets**: write the secret files, then create the three podman secrets.
+3. **Policy**: copy `authz.rego` and `data.json` (not the test file) to `<policy-dir>`.
+4. **Units**: install `systemd/*.service` with the placeholders filled in, `daemon-reload`,
+   `enable` all four.
+5. **Tables**, once (and after any schema change):
+   ```bash
+   podman run --rm --network slirp4netns:allow_host_loopback=true \
+   	--secret UUID_TOOLKIT_DATABASE_URL,type=env,target=DATABASE_URL \
+   	ghcr.io/c3g/uuid-toolkit:latest python -m scripts.create_tables
+   ```
+6. **Start**: `systemctl --user start podman-uuid-toolkit-pod.service` (it pulls in the three
+   containers).
+7. **nginx**: install `nginx/uuid-toolkit.conf` with the placeholders filled in, `nginx -t`,
+   then reload. DNS needs nothing: `*.c3g-app.sd4h.ca` already points at the shared nginx.
 
-podman run -d --name uuid-toolkit-opa --pod uuid-toolkit \
-	docker.io/openpolicyagent/opa:1.22.4 \
-	run --server --addr 127.0.0.1:8181 --bundle <bundle URL>
+## Updating
 
-podman run -d --name uuid-toolkit-oauth2-proxy --pod uuid-toolkit \
-	--secret UUID_TOOLKIT_OAUTH2_CLIENT_SECRET,type=env,target=OAUTH2_PROXY_CLIENT_SECRET \
-	--secret UUID_TOOLKIT_OAUTH2_COOKIE_SECRET,type=env,target=OAUTH2_PROXY_COOKIE_SECRET \
-	-e OAUTH2_PROXY_PROVIDER=oidc \
-	-e OAUTH2_PROXY_OIDC_ISSUER_URL=<COmanage OIDCop issuer URL> \
-	-e OAUTH2_PROXY_CLIENT_ID=<client id> \
-	-e OAUTH2_PROXY_REDIRECT_URL=https://<app>.c3g-app.sd4h.ca/oauth2/callback \
-	-e OAUTH2_PROXY_EMAIL_DOMAINS='*' \
-	-e OAUTH2_PROXY_SCOPE='openid email profile org.cilogon.userinfo' \
-	-e OAUTH2_PROXY_OIDC_GROUPS_CLAIM=groups \
-	-e OAUTH2_PROXY_PASS_USER_HEADERS=true \
-	-e OAUTH2_PROXY_PASS_AUTHORIZATION_HEADER=true \
-	-e OAUTH2_PROXY_API_ROUTES='^/api/' \
-	-e OAUTH2_PROXY_PROVIDER_DISPLAY_NAME=CILogon \
-	-e OAUTH2_PROXY_BANNER=UUID-Toolkit \
-	-e OAUTH2_PROXY_CUSTOM_SIGN_IN_LOGO=- \
-	-e OAUTH2_PROXY_FOOTER='<a href="https://<CILogon host>/logout/">Also sign out of CILogon</a>' \
-	-e OAUTH2_PROXY_COOKIE_REFRESH=15m \
-	-e OAUTH2_PROXY_UPSTREAMS=http://127.0.0.1:8000 \
-	-e OAUTH2_PROXY_HTTP_ADDRESS=0.0.0.0:4180 \
-	quay.io/oauth2-proxy/oauth2-proxy:v7.15.6
+- **App**: publish a GitHub Release (tag `vX.Y.Z`); it builds `ghcr.io/c3g/uuid-toolkit`
+  (public) tagged `latest` and `vX.Y.Z`, for amd64 and arm64. The VM's user-level
+  `podman-auto-update.timer` picks up the new `latest` **once a day at midnight**; run
+  `podman auto-update` as the service user to update now. To roll back, change the image tag
+  in `podman-uuid-toolkit-app.service` to the previous release, `daemon-reload` and restart it.
+- **Policy**: merge the change in `c3g-opa-policies`, then copy `authz.rego` / `data.json` into
+  `<policy-dir>`; OPA reloads on its own (`--watch`).
+- **Unit or nginx changes**: edit the files here, copy them over, `daemon-reload` and restart
+  the pod (or `nginx -t` and reload).
 
-podman run -d --name uuid-toolkit --pod uuid-toolkit \
-	--label io.containers.autoupdate=registry \
-	--secret UUID_TOOLKIT_DATABASE_URL,type=env,target=DATABASE_URL \
-	ghcr.io/c3g/uuid-toolkit:latest
-
-# Once, and after any schema change:
-podman run --rm --pod uuid-toolkit \
-	--secret UUID_TOOLKIT_DATABASE_URL,type=env,target=DATABASE_URL \
-	ghcr.io/c3g/uuid-toolkit:latest python -m scripts.create_tables
-```
-
-Why some of these flags are there:
+## Why some settings are there
 
 - **`OAUTH2_PROXY_SCOPE` adds `org.cilogon.userinfo`**: without it CILogon sends no `groups`
   claim, and OPA denies everyone.
@@ -105,29 +96,25 @@ Why some of these flags are there:
   calls with a 401 instead of redirecting. The frontend turns that 401 into a fresh login.
 - **`OAUTH2_PROXY_COOKIE_REFRESH=15m`**: groups are re-read from COmanage when the session
   refreshes. A removed group can keep working for up to this long.
-- **No `--skip-auth-route`**: `/api/health` and `/api/ready` skip OPA in the app. The
-  container healthcheck calls them from inside the pod, so they never need to be public.
+- **No `--skip-auth-route`**: `/api/health` and `/api/ready` skip OPA in the app and are only
+  called from inside the pod, so they never need to be public.
 - **Images are pinned** (OPA `1.22.4`, oauth2-proxy `v7.15.6`), as the template requires for
   third-party images. Only the app image auto-updates.
+- **nginx**: `always` on the security headers, because oauth2-proxy serves its sign-in page with
+  a 403; client-sent identity headers cleared; the server's shared per-IP rate limit; larger
+  proxy buffers for oauth2-proxy's session cookie; 50 MB uploads.
 
 ## Check after deploy
 
-- `https://<app>.c3g-app.sd4h.ca/` redirects to COmanage. After login, a member sees the
+- `https://uuid-toolkit.c3g-app.sd4h.ca/` shows the sign-in page. After login, a member sees the
   toolkit, and only admins see Database Management and Users.
 - A logged-in member gets a 403 on `GET /api/users`.
-- **Forged headers are ignored.** As a logged-in member, send
-  `curl -H 'X-Forwarded-Groups: <admin group>' -b <session cookie> .../api/auth/me`. The role
-  must still be `member`: oauth2-proxy must replace the header, not keep the client's value.
-  Same with a made-up `-H 'Authorization: Bearer x.<base64 of {"name":"Fake"}>.y'`: the
-  returned `name` must still be the real one.
-- Stop the OPA container: every request except the health checks gets a 403.
-
-## Releasing
-
-Publishing a GitHub Release (tag `vX.Y.Z`) builds and pushes `ghcr.io/c3g/uuid-toolkit` tagged
-`latest` and `vX.Y.Z` (`.github/workflows/publish-container.yml`). Auto-update picks up the new
-`latest` within about 15 minutes. To roll back: `podman pull
-ghcr.io/c3g/uuid-toolkit:<previous tag>`, then restart the app's unit with that tag.
+- **Forged headers are ignored.** As a logged-in user, send
+  `curl -H 'X-Forwarded-Groups: <other group>' -b _oauth2_proxy=<session cookie> .../api/auth/me`.
+  The role must not change. Same with a made-up
+  `-H 'Authorization: Bearer x.<base64 of {"name":"Fake"}>.y'`: the returned `name` must still
+  be the real one.
+- Stop the OPA unit: every request except the health checks gets a 403.
 
 ## Sign-in page and logout
 
