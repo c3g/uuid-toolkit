@@ -16,7 +16,13 @@ function Sidebar() {
   return (
     <aside className="sidebar">
       <div>
-        <div className="sidebar-brand">
+        <a
+          className="sidebar-brand"
+          href="https://computationalgenomics.ca/"
+          target="_blank"
+          rel="noreferrer"
+          aria-label="Canadian Centre for Computational Genomics website (opens in a new tab)"
+        >
           <img
             src={favicon}
             alt="C3G favicon"
@@ -36,7 +42,7 @@ function Sidebar() {
               Genomics
             </span>
           </div>
-        </div>
+        </a>
 
         <div className="c3g-info">
           <p>
@@ -70,52 +76,22 @@ function Sidebar() {
               to="/users"
               className={getNavLinkClass}
             >
-              User Management
+              Users
             </NavLink>
           )}
 
-          <a
-            className="sidebar-nav-link"
-            href="/docs"
-            target="_blank"
-            rel="noreferrer"
-          >
-            API Docs
-          </a>
+          {/* /docs is off unless API_DOCS_ENABLED=true (it skips OPA), so link it only in `npm run dev`. */}
+          {import.meta.env.DEV && (
+            <a
+              className="sidebar-nav-link"
+              href="/docs"
+              target="_blank"
+              rel="noreferrer"
+            >
+              API Docs
+            </a>
+          )}
         </nav>
-      </div>
-
-      <div className="sidebar-bottom">
-        <div className="contact-card">
-          <p className="contact-title">
-            Need help?
-          </p>
-
-          <p className="contact-text">
-            Visit the C3G website for more information.
-          </p>
-
-          <a
-            className="contact-button"
-            href="https://computationalgenomics.ca/contact/"
-            target="_blank"
-            rel="noreferrer"
-          >
-            Contact Us
-          </a>
-        </div>
-
-        <p className="developer-credit">
-          Developed by{" "}
-          <a
-            className="developer-credit-link"
-            href="https://www.linkedin.com/in/johnny-weng-lin/"
-            target="_blank"
-            rel="noreferrer"
-          >
-            Johnny Weng Lin
-          </a>
-        </p>
       </div>
     </aside>
   );

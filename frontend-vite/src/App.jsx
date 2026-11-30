@@ -7,11 +7,19 @@ import {
 import DashboardLayout from "./layouts/DashboardLayout.jsx";
 import ToolkitPage from "./pages/ToolkitPage.jsx";
 import DatabaseManagementPage from "./pages/DatabaseManagementPage.jsx";
-import UserManagementPage from "./pages/UserManagementPage.jsx";
+import UsersPage from "./pages/UsersPage.jsx";
 import { useAuth } from "./context/useAuth.js";
 
 function App() {
-  const { isAdmin } = useAuth();
+  const { isAdmin, error } = useAuth();
+
+  if (error) {
+    return (
+      <p role="alert">
+        {error}
+      </p>
+    );
+  }
 
   return (
     <Routes>
@@ -46,7 +54,7 @@ function App() {
           path="users"
           element={
             isAdmin ? (
-              <UserManagementPage />
+              <UsersPage />
             ) : (
               <Navigate to="/toolkit" replace />
             )

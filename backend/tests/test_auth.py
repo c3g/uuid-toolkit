@@ -1,175 +1,223 @@
 """
-Tests for the login gate and role-based route protection.
+Tests for the app's side of authorization.
 
-These tests use dependency overrides (`anonymous_client`, `member_client`,
-`admin_client` from `conftest.py`) for the permission matrix, and targeted
-monkeypatching of `main.process_callback` / `main.redirect_to_cilogon` for
-the callback and redirect flows -- no real network call to CILogon is made
-anywhere in this file.
+Who may call what is decided by the Rego policy in
+``c3g-opa-policies/uuid_toolkit/`` and tested there with ``opa test``. These
+tests use ``FakeOPA`` from ``conftest.py`` and check what the app does
+around it: reading oauth2-proxy's headers, sending OPA the right input,
+enforcing its answer, and keeping the ``users`` mirror in sync.
 """
 
+from fastapi.routing import APIRoute
+
+from core.authorization import PUBLIC_ENDPOINTS
+
 
 # ---------------------------------------------------------------------
-# Route-permission matrix
+# Identity headers
 # ---------------------------------------------------------------------
 
-def test_projects_requires_authentication(anonymous_client):
-    response = anonymous_client.get("/api/projects")
-    assert response.status_code == 401
+def test_request_without_identity_headers_is_rejected(anonymous_client):
+    assert anonymous_client.get("/api/projects").status_code == 401
+    assert anonymous_client.get("/api/auth/me").status_code == 401
+    assert anonymous_client.get("/").status_code == 401
+    assert anonymous_client.get("/assets/index.js").status_code == 401
+
+    # Rejected before OPA was asked anything.
+    assert anonymous_client.fake_opa.calls == []
 
 
-def test_projects_allows_member(member_client):
-    response = member_client.get("/api/projects")
-    assert response.status_code == 200
-
-
-def test_projects_allows_admin(admin_client):
-    response = admin_client.get("/api/projects")
-    assert response.status_code == 200
-
-
-def test_identifier_database_requires_authentication(anonymous_client):
-    response = anonymous_client.get("/api/identifier_database")
-    assert response.status_code == 401
-
-
-def test_identifier_database_forbidden_for_member(member_client):
-    response = member_client.get("/api/identifier_database")
-    assert response.status_code == 403
-
-
-def test_identifier_database_allowed_for_admin(admin_client):
-    response = admin_client.get("/api/identifier_database")
-    assert response.status_code == 200
-
-
-def test_users_requires_authentication(anonymous_client):
-    response = anonymous_client.get("/api/users")
-    assert response.status_code == 401
-
-
-def test_users_forbidden_for_member(member_client):
-    response = member_client.get("/api/users")
-    assert response.status_code == 403
-
-
-def test_users_allowed_for_admin(admin_client):
-    response = admin_client.get("/api/users")
-    assert response.status_code == 200
-
-
-def test_auth_me_requires_authentication(anonymous_client):
-    response = anonymous_client.get("/api/auth/me")
-    assert response.status_code == 401
-
-
-def test_auth_me_returns_identity_for_member(member_client):
-    response = member_client.get("/api/auth/me")
-    assert response.status_code == 200
-    assert response.json()["role"] == "member"
-
-
-def test_health_and_ready_do_not_require_authentication(anonymous_client):
+def test_health_and_ready_skip_authorization(anonymous_client):
     assert anonymous_client.get("/api/health").status_code == 200
     assert anonymous_client.get("/api/ready").status_code == 200
+    assert anonymous_client.fake_opa.calls == []
 
 
 # ---------------------------------------------------------------------
-# Callback flow (GET / with ?code&state)
+# What the app sends OPA, and what it does with the answer
 # ---------------------------------------------------------------------
 
-def test_callback_rejects_unenrolled_user(client, monkeypatch):
-    import main
-    from core.oidc import UnenrolledUserError
+def test_opa_input_carries_route_name_and_groups(member_client):
+    member_client.fake_opa.allowed_endpoints = {"get_projects"}
 
-    async def fake_process_callback(request, session):
-        raise UnenrolledUserError("nobody@example.com")
+    response = member_client.get("/api/projects")
 
-    monkeypatch.setattr(main, "process_callback", fake_process_callback)
+    assert response.status_code == 200
+    assert member_client.fake_opa.calls == [
+        {
+            "method": "GET",
+            "path": "/api/projects",
+            "endpoint": "get_projects",
+            "groups_header": "test-members",
+        }
+    ]
 
-    response = client.get("/?code=abc&state=xyz", follow_redirects=False)
 
-    assert response.status_code == 403
-    assert "nobody@example.com" in response.text
-    assert "uuid_toolkit_session" not in client.cookies
+def test_opa_deny_is_403(member_client):
+    member_client.fake_opa.allowed_endpoints = {"get_projects"}
+
+    assert member_client.get("/api/users").status_code == 403
+    assert member_client.get("/api/identifier_database").status_code == 403
+    assert member_client.get("/").status_code == 403
+    assert member_client.get("/assets/index.js").status_code == 403
 
 
-def test_callback_enrolls_and_persists_session(client, monkeypatch):
-    import main
-    from core.auth_dependencies import require_admin, require_authenticated_user
+def test_every_route_but_health_goes_through_opa(member_client):
+    """
+    Deny by default: with an OPA that allows nothing, every route except the
+    public ones is refused, including any route added later.
+    """
+    from main import app
 
-    # Enroll a user through the real admin API first (the `client` fixture
-    # defaults to an authenticated admin identity).
-    enroll_response = client.post(
-        "/api/users",
-        data={
-            "email": "person@example.com",
-            "role": "member",
-            "name": "Person",
-        },
-    )
-    assert enroll_response.status_code == 200
-    enrolled_user_id = enroll_response.json()["id"]
+    for route in app.routes:
+        if not isinstance(route, APIRoute) or route.name in PUBLIC_ENDPOINTS:
+            continue
 
-    async def fake_process_callback(request, session):
-        from db.user_repository import get_user_by_email
+        method = sorted(route.methods)[0]
+        path = route.path_format.replace("{", "").replace("}", "")
 
-        return get_user_by_email(session, email="person@example.com")
+        response = member_client.request(method, path)
 
-    monkeypatch.setattr(main, "process_callback", fake_process_callback)
+        assert response.status_code == 403, (route.name, response.status_code)
 
-    response = client.get("/?code=abc&state=xyz", follow_redirects=False)
 
-    assert response.status_code == 302
-    assert response.headers["location"] == "/"
-    assert "uuid_toolkit_session" in client.cookies
+def test_route_names_are_unique():
+    from main import app
 
-    # Prove the session cookie actually works against the real
-    # `require_authenticated_user`, not a dependency override -- this is
-    # the one check that exercises `SessionMiddleware` and the database
-    # lookup together, end to end.
-    main.app.dependency_overrides.pop(require_authenticated_user, None)
-    main.app.dependency_overrides.pop(require_admin, None)
+    names = [
+        route.name
+        for route in app.routes
+        if isinstance(route, APIRoute)
+    ]
 
-    me_response = client.get("/api/auth/me")
+    assert len(names) == len(set(names))
 
-    assert me_response.status_code == 200
-    assert me_response.json()["id"] == enrolled_user_id
-    assert me_response.json()["email"] == "person@example.com"
+
+def test_api_docs_are_off_by_default(admin_client):
+    # FastAPI's own docs routes would skip authorize(); with them off, these
+    # paths fall through to the (authorized) frontend routes instead.
+    assert '"openapi"' not in admin_client.get("/openapi.json").text
+    assert "swagger" not in admin_client.get("/docs").text.lower()
 
 
 # ---------------------------------------------------------------------
-# Redirect to CILogon
+# GET /api/auth/me and the users mirror
 # ---------------------------------------------------------------------
 
-def test_root_redirects_unauthenticated_visitor_to_cilogon(
-    client,
-    monkeypatch,
-):
-    import main
-    from core.auth_dependencies import require_admin, require_authenticated_user
-    from starlette.responses import RedirectResponse
+def test_auth_me_returns_identity_and_creates_mirror_row(member_client, test_engine):
+    from sqlalchemy.orm import sessionmaker
 
-    async def fake_redirect_to_cilogon(request):
-        # A stand-in for Authlib's real redirect, which would otherwise
-        # need a live network call to CILogon's discovery endpoint.
-        return RedirectResponse(
-            "https://cilogon.org/authorize?fake=1",
-            status_code=302,
+    from db.user_repository import get_user_by_email
+
+    member_client.fake_opa.allowed_endpoints = {"get_current_user"}
+
+    response = member_client.get("/api/auth/me")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["email"] == "member@test.example"
+    assert body["name"] == "Test Member"
+    assert body["role"] == "member"
+
+    with sessionmaker(bind=test_engine)() as session:
+        user = get_user_by_email(session, email="member@test.example")
+        assert user.role == "member"
+        assert user.cilogon_sub is None
+
+
+def test_auth_me_syncs_role_and_keeps_old_sub(admin_client, test_engine):
+    """
+    An existing row is matched by email, its role follows OPA, and its
+    ``cilogon_sub`` is left as it was so a rollback to the old login still
+    finds it.
+    """
+    from sqlalchemy.orm import sessionmaker
+
+    from db.user_repository import create_user, get_user_by_email
+
+    Session = sessionmaker(bind=test_engine)
+
+    with Session() as session:
+        create_user(
+            session,
+            email="admin@test.example",
+            role="member",
+            cilogon_sub="http://cilogon.org/serverA/users/1",
         )
 
-    monkeypatch.setattr(
-        main,
-        "redirect_to_cilogon",
-        fake_redirect_to_cilogon,
+    response = admin_client.get("/api/auth/me")
+
+    assert response.status_code == 200
+    assert response.json()["role"] == "admin"
+
+    with Session() as session:
+        user = get_user_by_email(session, email="admin@test.example")
+        assert user.role == "admin"
+        assert user.cilogon_sub == "http://cilogon.org/serverA/users/1"
+        assert user.last_login_at is not None
+
+
+def _fake_id_token(claims):
+    import base64
+    import json
+
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    return f"Bearer header.{payload}.signature"
+
+
+def test_auth_me_takes_name_from_id_token_and_updates_it(admin_client, test_engine):
+    """
+    The display name comes from the ID token's ``name`` claim, and an
+    existing row picks up a changed name at the next sign-in. Groups in the
+    token are ignored: access follows ``X-Forwarded-Groups`` only.
+    """
+    from sqlalchemy.orm import sessionmaker
+
+    from db.user_repository import get_user_by_email
+
+    response = admin_client.get(
+        "/api/auth/me",
+        headers={
+            "Authorization": _fake_id_token(
+                {"name": "Ada Lovelace", "groups": ["not-used"]}
+            ),
+        },
     )
 
-    main.app.dependency_overrides.pop(require_authenticated_user, None)
-    main.app.dependency_overrides.pop(require_admin, None)
+    assert response.json()["name"] == "Ada Lovelace"
+    assert admin_client.fake_opa.calls[-1]["groups_header"] == "test-admins"
 
-    response = client.get("/", follow_redirects=False)
-
-    assert response.status_code == 302
-    assert response.headers["location"].startswith(
-        "https://cilogon.org/"
+    response = admin_client.get(
+        "/api/auth/me",
+        headers={"Authorization": _fake_id_token({"name": "Ada King"})},
     )
+
+    assert response.json()["name"] == "Ada King"
+
+    with sessionmaker(bind=test_engine)() as session:
+        assert get_user_by_email(session, email="admin@test.example").name == "Ada King"
+
+
+def test_unreadable_id_token_falls_back_to_preferred_username(admin_client):
+    for authorization in (
+        "Bearer not-a-jwt",
+        "Bearer a.%%%.c",
+        "Bearer a.bm90IGpzb24.c",
+        _fake_id_token({"name": 42}),
+        _fake_id_token({"name": "   "}),
+        "Basic dXNlcjpwYXNz",
+    ):
+        response = admin_client.get(
+            "/api/auth/me",
+            headers={"Authorization": authorization},
+        )
+
+        assert response.status_code == 200
+        assert response.json()["name"] == "Test Admin", authorization
+
+
+def test_auth_me_without_role_is_403(member_client):
+    member_client.fake_opa.allowed_endpoints = {"get_current_user"}
+    member_client.fake_opa.role_answer = None
+
+    assert member_client.get("/api/auth/me").status_code == 403

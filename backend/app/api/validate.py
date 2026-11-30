@@ -62,15 +62,12 @@ from api.utils import (
     parse_config_json,
     validate_and_normalize_config,
 )
-from core.auth_dependencies import require_authenticated_user
 from core.pipeline import run_validation_pipeline
 from db.comparison import compare_pipeline_result_to_database
 from db.database import get_db_session
 
 
-router = APIRouter(
-    dependencies=[Depends(require_authenticated_user)],
-)
+router = APIRouter()
 
 
 @router.post("/validate")

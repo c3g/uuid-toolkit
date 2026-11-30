@@ -1,26 +1,22 @@
 """
 Repository functions for the app's local mirror of who has access.
 
-COManage group membership (see ``app/core/comanage_groups.py``) is the
-actual admission decision now, decided fresh on every login. This table no
-longer grants access by itself -- it's a local, queryable record of who
-currently has access and at what role, kept in sync by
-``app/core/oidc.py``'s ``process_callback()`` on every successful login.
-The read-only User Management page displays exactly this table.
+Access is decided by OPA on every request (``app/core/authorization.py``),
+from the COmanage groups oauth2-proxy forwards. This table never grants
+access -- it's a local, queryable record of who has used the app and at what
+role, kept in sync by ``GET /api/auth/me``. The read-only Users
+page displays exactly this table.
 
 How this file connects to the project
 -------------------------------------
 - ``db/models.py`` defines ``User``.
-- ``app/core/oidc.py`` calls ``get_user_by_sub()``/``get_user_by_email()``
-  to find an existing mirror row, ``bind_cilogon_sub()`` on someone's first
-  login, ``create_user()`` to mirror a brand-new COManage-admitted person,
-  and ``sync_role_from_comanage()`` to correct a mirrored role that no
-  longer matches what COManage just reported.
-- ``app/core/auth_dependencies.py`` calls ``get_user_by_id()`` on every
-  protected request.
-- ``app/api/users.py`` uses the list/update/delete functions for the
-  admin-only (now display/cleanup-only, since COManage governs real
-  access) user endpoints.
+- ``app/api/auth.py`` calls ``get_user_by_email()`` to find the mirror row,
+  ``create_user()`` for someone new, ``sync_role_from_comanage()`` to
+  correct a role that no longer matches OPA's answer, and
+  ``touch_last_login()``.
+- ``get_user_by_sub()`` and ``bind_cilogon_sub()`` were used by the earlier
+  in-app CILogon login and are kept for a rollback to it.
+- ``app/api/users.py`` lists the rows for the admin-only Users page.
 - ``db/database.py`` provides the SQLAlchemy session.
 
 Adding a new role
@@ -83,20 +79,6 @@ def get_user_by_email(
     ).scalar_one_or_none()
 
 
-def get_user_by_id(
-    session: Session,
-    *,
-    user_id: int,
-) -> User | None:
-    """
-    Return one enrolled user by their database ID.
-
-    Called on every protected request to re-derive the current role from the
-    database rather than trusting anything stored in the session cookie.
-    """
-    return session.get(User, user_id)
-
-
 def list_users(
     session: Session,
 ) -> list[User]:
@@ -108,23 +90,6 @@ def list_users(
     return list(
         session.execute(statement).scalars().all()
     )
-
-
-def count_admins(
-    session: Session,
-) -> int:
-    """
-    Return how many enrolled users currently have the admin role.
-
-    Used before removing or demoting an admin so the last admin account can
-    never be deleted or demoted, which would lock everyone out of
-    Database Management and user enrollment.
-    """
-    statement = select(func.count()).select_from(
-        User
-    ).where(User.role == "admin")
-
-    return session.execute(statement).scalar_one()
 
 
 def create_user(
@@ -220,13 +185,10 @@ def sync_role_from_comanage(
     role: str,
 ) -> User:
     """
-    Overwrite an enrolled user's role to match what COManage just resolved.
+    Overwrite a user's recorded role with the one OPA just gave them.
 
-    Unlike ``update_user_role()``, this has no last-admin guard: COManage is
-    now the authoritative source for role, so a demotion it reports (even
-    of the only admin on record here) must take effect, not be blocked by
-    an app-side safety check meant for manual changes through the app's own
-    (now display-only) admin UI. A no-op when the role already matches.
+    COmanage groups are the only source of roles, so this always takes
+    effect. A no-op when the role already matches.
     """
     user = session.get(User, user_id)
 
@@ -245,9 +207,11 @@ def touch_last_login(
     session: Session,
     *,
     user_id: int,
+    name: str | None = None,
 ) -> None:
     """
-    Record that a user just logged in successfully.
+    Record that a user just logged in successfully, and refresh their
+    display name when one is given (it comes from the ID token).
     """
     user = session.get(User, user_id)
 
@@ -256,83 +220,7 @@ def touch_last_login(
 
     user.last_login_at = func.now()
 
-    session.commit()
-
-
-def update_user_role(
-    session: Session,
-    *,
-    user_id: int,
-    role: str,
-) -> User:
-    """
-    Change an enrolled user's role.
-
-    Raises
-    ------
-    ValueError
-        Raised when the role is not recognized, the user does not exist, or
-        the change would remove the last remaining admin.
-    """
-    if role not in ALLOWED_ROLES:
-        raise ValueError(
-            f"Role '{role}' is not recognized. "
-            f"Allowed roles: {sorted(ALLOWED_ROLES)}."
-        )
-
-    user = session.get(User, user_id)
-
-    if user is None:
-        raise ValueError(f"User {user_id} was not found.")
-
-    if (
-        user.role == "admin"
-        and role != "admin"
-        and count_admins(session) <= 1
-    ):
-        raise ValueError(
-            "Cannot change the role of the last remaining admin."
-        )
-
-    user.role = role
+    if name:
+        user.name = name
 
     session.commit()
-    session.refresh(user)
-
-    return user
-
-
-def delete_user(
-    session: Session,
-    *,
-    user_id: int,
-) -> bool:
-    """
-    Remove an enrolled user, revoking their access immediately.
-
-    Returns
-    -------
-    bool
-        ``True`` when a user was deleted, ``False`` when the user did not
-        exist.
-
-    Raises
-    ------
-    ValueError
-        Raised when deleting this user would remove the last remaining
-        admin.
-    """
-    user = session.get(User, user_id)
-
-    if user is None:
-        return False
-
-    if user.role == "admin" and count_admins(session) <= 1:
-        raise ValueError(
-            "Cannot delete the last remaining admin."
-        )
-
-    session.delete(user)
-    session.commit()
-
-    return True

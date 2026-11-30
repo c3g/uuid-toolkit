@@ -8,7 +8,7 @@ import {
 } from "../services/usersApi.js";
 
 import "../styles/database-management.css";
-import "../styles/user-management.css";
+import "../styles/users.css";
 
 function formatDateTime(value) {
   if (!value) {
@@ -18,7 +18,7 @@ function formatDateTime(value) {
   return new Date(value).toLocaleString();
 }
 
-function UserManagementPage() {
+function UsersPage() {
   const [users, setUsers] =
     useState([]);
 
@@ -52,7 +52,7 @@ function UserManagementPage() {
           setError(
             requestError instanceof Error
               ? requestError.message
-              : "Enrolled users could not be loaded."
+              : "Users could not be loaded."
           );
         }
       } finally {
@@ -79,10 +79,11 @@ function UserManagementPage() {
     <section className="database-management-page">
       <div className="database-page-heading">
         <div>
-          <h1>User Management</h1>
+          <h1>Users</h1>
 
           <p>
-            Everyone currently allowed to log in.
+            People who have signed in to UUID-Toolkit.
+            Access is managed through COmanage groups.
           </p>
         </div>
 
@@ -99,12 +100,12 @@ function UserManagementPage() {
       <section className="database-panel">
         <div className="database-panel-heading">
           <div>
-            <h2>Enrolled Users</h2>
+            <h2>Signed-in users</h2>
 
             <p className="user-help-text">
-              Enrollment is moving to COManage group
-              management — this list is read-only here
-              for now.
+              A record only: changing COmanage groups is what
+              grants or removes access. The role shown is the
+              one each person had at their last sign-in.
             </p>
           </div>
 
@@ -133,11 +134,11 @@ function UserManagementPage() {
 
         {usersLoading ? (
           <div className="database-state-message">
-            Loading enrolled users...
+            Loading users...
           </div>
         ) : users.length === 0 ? (
           <div className="database-state-message">
-            No users are enrolled yet.
+            Nobody has signed in yet.
           </div>
         ) : (
           <div className="database-table-wrapper">
@@ -146,9 +147,9 @@ function UserManagementPage() {
                 <tr>
                   <th>Email</th>
                   <th>Name</th>
-                  <th>Role</th>
-                  <th>Enrolled</th>
-                  <th>Last Login</th>
+                  <th>Role at last sign-in</th>
+                  <th>First sign-in</th>
+                  <th>Last sign-in</th>
                 </tr>
               </thead>
 
@@ -183,4 +184,4 @@ function UserManagementPage() {
   );
 }
 
-export default UserManagementPage;
+export default UsersPage;

@@ -1,16 +1,10 @@
 /*
 ===
-User Management page
+Users page
 ===
 Small additions on top of database-management.css, which supplies the
 shared panel/table/button/form styling reused here.
 */
-
-.user-row-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
 
 .user-help-text {
   margin: 0 0 12px;

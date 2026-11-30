@@ -1,6 +1,6 @@
-# UUID Toolkit (UUIDinator)
+# UUID-Toolkit
 
-Web application for validating and generating research identifiers, with CILogon/COManage-backed authentication.
+Web application for validating and generating research identifiers, with COmanage login through oauth2-proxy and per-request authorization by an OPA sidecar.
 
 ## Overview
 
@@ -50,41 +50,20 @@ For production-style deployment, the React build is compiled once (`npm run buil
 
 ## Authentication & Authorization
 
-### CILogon (OIDC) + COManage
+The app follows **Tier 3a** of the C3G [web-app-template](https://github.com/c3g/web-app-template): it has no login code of its own.
 
-Authentication and authorization are deliberately kept separate:
+- **Authentication** ("who is this person?") is done by [oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/), in front of the app, against the COmanage OIDC provider. It forwards each request with `X-Forwarded-Email`, `X-Forwarded-User` and `X-Forwarded-Groups` headers.
+- **Authorization** ("what can they do here?") is decided by an [OPA](https://www.openpolicyagent.org) sidecar, on every request, from the policy `uuid_toolkit.authz` in the private `c3g-opa-policies` repository.
 
-- **Authentication** ("who is this person?") is handled by [CILogon](https://www.cilogon.org/), an OIDC identity broker that federates institutional and Google logins. Integration uses [Authlib](https://authlib.org/) (`authlib.integrations.starlette_client.OAuth`), which performs real OIDC discovery and validates the ID token's signature, issuer, and audience.
-- **Authorization** ("what can they do here?") is answered entirely by **COManage group membership**, released as a `groups` claim on the ID token. The application never makes its own authorization decision from anything else.
+oauth2-proxy, the app and OPA run in one podman pod that publishes only oauth2-proxy's port. That is why the app can trust the headers. See [deploy/README.md](deploy/README.md).
 
-**Access model — gate before content:** no page or API route is reachable without a valid session. CILogon's registered redirect URI is the application's own root path (`/`), so the root route triple-purposes as normal page serving, the OIDC callback, and the redirect-to-CILogon step. `/api/health` and `/api/ready` stay ungated so the container healthcheck keeps working.
+**Gate before content, deny by default:** `core/authorization.py` runs before every route, including the pages and the built JS/CSS. It sends OPA `{method, path, endpoint, groups_header}`, where `endpoint` is the FastAPI route name, and returns 401 without identity headers and 403 when OPA denies or cannot be reached. Only `/api/health` and `/api/ready` skip it.
 
-**Roles:** two roles exist, `admin` and `member`, resolved from COManage group strings shaped as `CO:COU:<this app's COU name>:<role>`:
+**Roles:** `admin` (every endpoint) and `member` (the toolkit: validate, generate, list projects, save identifiers). The group names live only in the policy's `data.json`. The frontend asks `GET /api/auth/me` for the role to show or hide admin pages; that is cosmetic, every request is still decided by OPA.
 
-```
-CO:COU:c3g tech-dev uuid-toolkit:admins    -> admin
-CO:COU:c3g tech-dev uuid-toolkit:members:* -> member
-```
+**The `users` table is a mirror, not a gate.** `GET /api/auth/me` creates or updates the row for the signed-in email, and the admin-only Users page lists who has signed in. It never grants access.
 
-Being a member of the wider collaboration alone (`CO:members:*`) grants nothing — only membership in this application's own COU counts, so admission stays admin-controlled at the COManage level.
-
-**The local `users` table is a mirror, not a gate.** It is kept in sync on every login (a row is created or its role corrected to match COManage's answer), and it's what the read-only User Management page displays, but it never independently grants access. A person with no recognized COManage group role is rejected with a 403 even if a stale row for them still exists locally.
-
-**Session handling:** the session cookie stores only an opaque user ID, never a role — role is re-derived from the database (itself synced from COManage) on every request, so nothing the browser sends is ever trusted for an authorization decision.
-
-**Configuration** — environment variables (see `.env.example`):
-
-```bash
-OIDC_ISSUER=https://cilogon.org
-OIDC_CLIENT_ID=replace-with-cilogon-client-id
-OIDC_CLIENT_SECRET=replace-with-cilogon-client-secret
-OIDC_REDIRECT_URI=https://your-dashboard-domain.com/
-SESSION_SECRET=replace-with-a-long-random-secret
-SESSION_COOKIE_SECURE=true
-AUTH_REQUIRED=true
-```
-
-`OIDC_REDIRECT_URI` must exactly match what is registered with CILogon for this client, including the trailing slash. `AUTH_REQUIRED=false` disables the gate entirely and must never be set outside local `npm run dev` frontend iteration.
+**Login and logout** are oauth2-proxy's: signed-out visitors get its sign-in page ("UUID-Toolkit", **Sign in with CILogon**), and **Sign out** (`/oauth2/sign_out`) comes back to it. API calls without a session get a 401 (`OAUTH2_PROXY_API_ROUTES=^/api/`); the frontend sends the browser to the sign-in page when `/api/auth/me` returns one (on load, and when the tab comes back into view), and shows a "session expired" message for other calls.
 
 ## Code Structure
 
@@ -95,17 +74,17 @@ AUTH_REQUIRED=true
   - `main.jsx` — application bootstrap (`AuthProvider`, `BrowserRouter`)
   - `pages/ToolkitPage.jsx` — the main validate/generate workflow page
   - `pages/DatabaseManagementPage.jsx` — admin project/identifier management
-  - `pages/UserManagementPage.jsx` — read-only enrolled-user list
+  - `pages/UsersPage.jsx` — read-only list of who has signed in
   - `components/` — `ConfigPanel`, `UploadPanel`, `ResultPanel`, `ResultsTable`, `SummaryCards`, `DownloadActions`, `Sidebar`, `Topbar`, and supporting modals
-  - `context/AuthContext.jsx`, `useAuth.js` — signed-in identity and role
+  - `context/AuthContext.jsx`, `useAuth.js` — signed-in identity and role, 401 → oauth2-proxy login
   - `services/` — `apiClient.js`, `identifiersApi.js`, `projectsApi.js`, `usersApi.js`
   - `layouts/DashboardLayout.jsx` — shared page chrome
 
 **Backend (FastAPI)**
 
 - `backend/app/`
-  - `main.py` — app entry point, CORS/session middleware, router registration, the login gate
-  - `core/` — `pipeline.py` (validation/generation orchestration), `parser.py`, `normalizer.py`, `validation_result.py`, `pipeline_response.py`, `oidc.py`, `comanage_groups.py`, `auth_dependencies.py`
+  - `main.py` — app entry point, the app-wide `authorize` dependency, router registration, serving the built frontend
+  - `core/` — `pipeline.py` (validation/generation orchestration), `parser.py`, `normalizer.py`, `validation_result.py`, `pipeline_response.py`, `authorization.py` (the per-request OPA check), `identity.py` (oauth2-proxy headers), `opa.py` (OPA client)
   - `strategies/` — `base.py` (the `StrategyInterface` contract), `registry.py` (strategy factory), `uuid_standard.py`, `cphi.py`, `pcgl.py`, `pcgl_modifiers.py`, `custom.py`
   - `api/` — `validate.py`, `generate.py`, `projects.py`, `identifier_database.py`, `database_management.py`, `auth.py`, `users.py`, `utils.py`
 - `backend/db/` — `database.py`, `models.py` (`Project`, `IdentifierRegistry`, `User`), `project_repository.py`, `identifier_repository.py`, `comparison.py`, `database_management.py`, `schema_management.py`, `user_repository.py`
@@ -114,8 +93,9 @@ AUTH_REQUIRED=true
 **Container / CI**
 
 - `Containerfile` — multi-stage build: Node/Vite compiles the frontend, then a Python runtime image serves both the built assets and the FastAPI backend
-- `compose.yml` — local Podman Compose stack: PostgreSQL, a one-shot `db-init` table-creation step, and the app
-- `.github/workflows/` — automated tests and image publish to GHCR on merge to `main`
+- `compose.yml` — local stack shaped like production: PostgreSQL, a one-shot `db-init` step, and oauth2-proxy + app + OPA sharing one network namespace
+- `deploy/README.md` — production pod, secrets and commands for the webapp VM
+- `.github/workflows/` — automated tests, and image publish to GHCR on a published GitHub Release
 
 ## Features
 
@@ -144,53 +124,32 @@ AUTH_REQUIRED=true
 
 ## Deployment
 
-### Prerequisites
+Production runs on the shared C3G webapp VM as one podman pod (oauth2-proxy, app, OPA). See **[deploy/README.md](deploy/README.md)** for secrets, commands and post-deploy checks. Publishing a GitHub Release ships a new image.
 
-- Podman (or Docker)
-- A CILogon OIDC client registered for this application, with COManage group release enabled for its COU
-- PostgreSQL (bundled in `compose.yml` for local/production-style testing)
+### Local stack (Podman Compose)
 
-### Environment configuration
-
-Copy `.env.example` and fill in real values. At minimum:
+Needs a COmanage OIDC client with redirect URI `http://localhost:4180/oauth2/callback` and a checkout of `c3g-opa-policies` next to this repository (or set `OPA_POLICY_DIR`).
 
 ```bash
-DATABASE_URL=postgresql+psycopg://username:password@hostname:5432/database_name
-CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
-OIDC_ISSUER=https://cilogon.org
-OIDC_CLIENT_ID=replace-with-cilogon-client-id
-OIDC_CLIENT_SECRET=replace-with-cilogon-client-secret
-OIDC_REDIRECT_URI=https://your-dashboard-domain.com/
-SESSION_SECRET=replace-with-a-long-random-secret
-SESSION_COOKIE_SECURE=true
-AUTH_REQUIRED=true
-```
-
-### Container deployment (Podman Compose)
-
-```bash
-git clone https://github.com/c3g/uuid-toolkit.git
-cd uuid-toolkit
+cp .env.example .env.podman-test   # fill in the database and OAUTH2_PROXY_* values
 podman compose -f compose.yml up -d
-podman compose -f compose.yml ps -a
 ```
 
-The stack brings up PostgreSQL, runs a one-shot table-creation step, then starts the application container on port 8000.
-
-On Windows, Podman runs inside a Linux VM, so the app may need to be reached through the current VM IP rather than `localhost`:
-
-```bash
-podman machine ssh "ip -4 -o addr show eth0"
-```
+Then open http://localhost:4180.
 
 ### Local development (separate dev servers)
 
+There is no oauth2-proxy here: the Vite dev server adds the `X-Forwarded-*` headers itself, from `DEV_FORWARDED_*` in `frontend-vite/.env.local` (see `.env.example`). The backend still asks a real OPA.
+
 ```bash
+# OPA, watching the policy checkout
+opa run --server --addr 127.0.0.1:8181 --watch ../c3g-opa-policies/uuid_toolkit/
+
 # Backend
 cd backend
 python -m venv .venv
-.venv\Scripts\python.exe -m pip install -r requirements.txt
-.venv\Scripts\python.exe -m uvicorn main:app --app-dir app --host 0.0.0.0 --port 8000 --reload
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python -m uvicorn main:app --app-dir app --host 127.0.0.1 --port 8000 --reload
 
 # Frontend
 cd frontend-vite
@@ -198,7 +157,7 @@ npm install
 npm run dev
 ```
 
-The FastAPI dev server runs on port 8000, Vite on port 5173. Set `AUTH_REQUIRED=false` for local `npm run dev` frontend iteration only — CILogon's registered redirect URI doesn't apply there, and this must never be set outside local development.
+Vite runs on port 5173 and proxies `/api` to the backend on port 8000. Use groups from the policy's `data.json` in `DEV_FORWARDED_GROUPS`.
 
 ### Initialize the database
 
@@ -212,7 +171,7 @@ python -m scripts.create_tables
 **Core tables:**
 - `projects` — Project Tags, unique on `(name, strategy_name)`
 - `identifier_registry` — stored identifiers, unique on `(project_id, identifier_value)`, cascading delete from `projects`
-- `users` — the local mirror of who currently has access, synced from COManage on every login (`email`, `cilogon_sub`, `role`, `last_login_at`)
+- `users` — the local mirror of who has used the app, synced on `GET /api/auth/me` by email (`email`, `role`, `last_login_at`; `cilogon_sub` is left from the earlier CILogon login, kept so a rollback still works)
 
 No database enum or check constraint restricts `strategy_name` — adding a new identifier strategy requires no migration.
 
@@ -239,9 +198,10 @@ No database enum or check constraint restricts `strategy_name` — adding a new 
 ## Troubleshooting
 
 **Authentication issues:**
-- Confirm `OIDC_REDIRECT_URI` matches exactly what's registered with CILogon, including the trailing slash
-- A 403 "authenticated but not enrolled" means the person's COManage `groups` claim doesn't include this app's COU — check their group membership in COManage, not the local `users` table
-- If the `groups` claim is missing entirely (not just empty) for every login, that's a CILogon attribute-release configuration issue for this specific client, not an application bug
+- Everyone gets a 403: the policy's `data.json` groups don't match what COmanage puts in the `groups` claim (`uuid-toolkit-admins`, `uuid-toolkit-members`), or OPA is down or has not loaded its bundle — the app fails closed.
+- 401 on every API call behind oauth2-proxy: check `OAUTH2_PROXY_PASS_USER_HEADERS=true`.
+- A person removed from a group keeps access for up to `OAUTH2_PROXY_COOKIE_REFRESH` (15 minutes).
+- In `npm run dev`, a 401 means `DEV_FORWARDED_EMAIL` is not set in `frontend-vite/.env.local`.
 
 **Database issues:**
 - Ensure `DATABASE_URL` points at a reachable PostgreSQL instance
@@ -249,8 +209,9 @@ No database enum or check constraint restricts `strategy_name` — adding a new 
 - `python -m scripts.reset_tables --confirm-reset` drops and recreates everything — development only, never point it at production
 
 **Local Podman networking (Windows):**
-- `curl http://127.0.0.1:8000/api/health` failing to connect usually means the request needs to go to the Podman VM's IP instead of `127.0.0.1` — check it with `podman machine ssh "ip -4 -o addr show eth0"`
+- `http://localhost:4180` failing to connect usually means the request needs to go to the Podman VM's IP instead of `localhost` — check it with `podman machine ssh "ip -4 -o addr show eth0"`. The COmanage client's redirect URI must then use that IP too.
 
 ## Contact
 
-johnny.wenglin@gmail.com
+- Johnny Weng Lin: johnny.wenglin@mail.mcgill.ca
+- Paul Stretenowich: paul.stretenowich@mcgill.ca
