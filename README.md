@@ -55,7 +55,7 @@ The app follows **Tier 3a** of the C3G [web-app-template](https://github.com/c3g
 - **Authentication** ("who is this person?") is done by [oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/), in front of the app, against the COmanage OIDC provider. It forwards each request with `X-Forwarded-Email`, `X-Forwarded-User` and `X-Forwarded-Groups` headers.
 - **Authorization** ("what can they do here?") is decided by an [OPA](https://www.openpolicyagent.org) sidecar, on every request, from the policy `uuid_toolkit.authz` in the private `c3g-opa-policies` repository.
 
-oauth2-proxy, the app and OPA run in one podman pod that publishes only oauth2-proxy's port. That is why the app can trust the headers. See [deploy/README.md](deploy/README.md).
+oauth2-proxy, the app and OPA run in one podman pod that publishes only oauth2-proxy's port. That is why the app can trust the headers. See [Deployment requirements](#deployment-requirements).
 
 **Gate before content, deny by default:** `core/authorization.py` runs before every route, including the pages and the built JS/CSS. It sends OPA `{method, path, endpoint, groups_header}`, where `endpoint` is the FastAPI route name, and returns 401 without identity headers and 403 when OPA denies or cannot be reached. Only `/api/health` and `/api/ready` skip it.
 
@@ -94,7 +94,6 @@ oauth2-proxy, the app and OPA run in one podman pod that publishes only oauth2-p
 
 - `Containerfile` — multi-stage build: Node/Vite compiles the frontend, then a Python runtime image serves both the built assets and the FastAPI backend
 - `compose.yml` — local stack shaped like production: PostgreSQL, a one-shot `db-init` step, and oauth2-proxy + app + OPA sharing one network namespace
-- `deploy/` — production runbook (`README.md`), the deployed systemd units and nginx block (internal values as placeholders)
 - `.github/workflows/` — automated tests, and image publish to GHCR on a published GitHub Release
 
 ## Features
@@ -124,7 +123,37 @@ oauth2-proxy, the app and OPA run in one podman pod that publishes only oauth2-p
 
 ## Deployment
 
-Production runs at https://uuid-toolkit.c3g-app.sd4h.ca, on the shared C3G webapp VM as one podman pod (oauth2-proxy, app, OPA) behind the shared nginx. See **[deploy/README.md](deploy/README.md)** for the deployed units and nginx block, secrets, updates and post-deploy checks. Publishing a GitHub Release builds a new image; the VM picks it up at its nightly auto-update.
+Production runs at https://uuid-toolkit.c3g-app.sd4h.ca. How it is deployed on the C3G webapp VM (units, nginx, hosts, updates) is in the internal wiki, not in this public repo. Publishing a GitHub Release (tag `vX.Y.Z`) builds `ghcr.io/c3g/uuid-toolkit`, tagged `latest` and the release tag, for amd64 and arm64.
+
+### Deployment requirements
+
+What any deployment of this app must provide (web-app-template Tier 3a):
+
+- **One podman pod** with oauth2-proxy, the app and an OPA sidecar. The pod publishes **only oauth2-proxy's port (4180)**. The app listens on `127.0.0.1:8000` and trusts the `X-Forwarded-*` headers and the forwarded ID token, so **never publish port 8000**: anyone who could reach it could claim to be an admin. A reverse proxy in front should also clear those headers from client requests.
+- **OPA** on `127.0.0.1:8181` with the `uuid_toolkit` policy from `c3g-opa-policies` (package `uuid_toolkit.authz`). If OPA is down or the policy isn't loaded, every request except the health checks gets a 403.
+- **oauth2-proxy** (OIDC against COmanage/CILogon), with at least:
+
+  | Setting | Why |
+  |---|---|
+  | `OAUTH2_PROXY_SCOPE=openid email profile org.cilogon.userinfo` | without `org.cilogon.userinfo`, CILogon sends no `groups` claim and everyone gets a 403 |
+  | `OAUTH2_PROXY_OIDC_GROUPS_CLAIM=groups` | the groups OPA decides on |
+  | `OAUTH2_PROXY_PASS_USER_HEADERS=true` | the `X-Forwarded-Email`/`-User`/`-Groups` headers the app reads |
+  | `OAUTH2_PROXY_PASS_AUTHORIZATION_HEADER=true` | the ID token, read only for the display name |
+  | `OAUTH2_PROXY_API_ROUTES=^/api/` | API calls without a session get a 401 (the frontend turns it into a login) instead of a redirect |
+  | `OAUTH2_PROXY_UPSTREAMS=http://127.0.0.1:8000` | the app, inside the pod |
+  | `OAUTH2_PROXY_COOKIE_REFRESH=15m` | how long a removed group can keep working |
+
+  `OAUTH2_PROXY_ALLOWED_GROUPS` stays unset: OPA decides access, not the proxy. `compose.yml` has the full set, including the sign-in page settings.
+- **COmanage**: an OIDC client with the `groups` claim and callback `https://<host>/oauth2/callback`, and the groups named in the policy's `data.json` (`uuid-toolkit-admins`, `uuid-toolkit-members`).
+- **PostgreSQL**: a database for the app, given as `DATABASE_URL` (`postgresql+psycopg://…`). Create the tables once, and after any schema change, with `python -m scripts.create_tables` in the app image.
+- **Secrets**: `DATABASE_URL` (app), `OAUTH2_PROXY_CLIENT_SECRET` and `OAUTH2_PROXY_COOKIE_SECRET` (oauth2-proxy; 32 random bytes, base64url), as podman secrets, never in the image.
+
+After a deploy, check:
+- The site shows the sign-in page. After login, a member sees the toolkit, and only admins see Database Management and Users. A member gets a 403 on `GET /api/users`.
+- Forged headers are ignored: with a valid session, a made-up `X-Forwarded-Groups` or `Authorization: Bearer …` header must not change the role or name returned by `/api/auth/me`.
+- With OPA stopped, every request except `/api/health` and `/api/ready` gets a 403.
+
+**Sign out** ends the oauth2-proxy session and comes back to its sign-in page; the CILogon session stays alive, so signing in again is one click. The sign-in page footer can link to CILogon's logout page to end that session too (CILogon has no OIDC end-session endpoint).
 
 ### Local stack (Podman Compose)
 
