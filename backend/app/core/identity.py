@@ -19,7 +19,8 @@ it lets through with these headers (``OAUTH2_PROXY_PASS_USER_HEADERS=true``):
 These headers are trusted only because nothing can reach the app except
 through oauth2-proxy: the pod publishes oauth2-proxy's port and nothing
 else, and the app listens on ``127.0.0.1`` inside the pod. If the app's own
-port is ever published, anyone can forge them. See ``deploy/README.md``.
+port is ever published, anyone can forge them. See "Deployment requirements"
+in ``README.md``.
 
 How this file connects to the project
 --------------------------------------

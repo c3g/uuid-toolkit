@@ -44,5 +44,5 @@ EXPOSE 8000
 
 # 127.0.0.1, not 0.0.0.0: the app runs in a podman pod behind oauth2-proxy and
 # trusts its X-Forwarded-* headers, so only containers in the same pod may
-# reach it. See deploy/README.md.
+# reach it. See "Deployment requirements" in README.md.
 CMD ["python", "-m", "uvicorn", "main:app", "--app-dir", "app", "--host", "127.0.0.1", "--port", "8000"]

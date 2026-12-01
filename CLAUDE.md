@@ -32,7 +32,7 @@ npm run lint
 npm run build   # output in frontend-vite/dist, served by FastAPI in production
 ```
 
-Full stack: `podman compose -f compose.yml up -d` (Postgres, one-shot `db-init`, and oauth2-proxy + app + OPA sharing one network namespace like the production pod; only :4180 is published). It reads `.env.podman-test` (not committed; base it on `.env.example`) and needs a real COmanage client. Production deployment: `deploy/README.md`.
+Full stack: `podman compose -f compose.yml up -d` (Postgres, one-shot `db-init`, and oauth2-proxy + app + OPA sharing one network namespace like the production pod; only :4180 is published). It reads `.env.podman-test` (not committed; base it on `.env.example`) and needs a real COmanage client. Production (https://uuid-toolkit.c3g-app.sd4h.ca): what any deployment must provide is the README's "Deployment requirements"; how it is deployed on the VM (units, nginx, hosts) is in the internal wiki. Keep host-specific details out of this public repo.
 
 CI (`.github/workflows/ci.yml`): frontend `npm run lint` + `npm run build`; backend `pytest` against a Postgres 17 service. `publish-container.yml` pushes the image to GHCR (`latest` + the release tag) when a GitHub Release is published.
 

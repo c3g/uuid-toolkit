@@ -1,4 +1,4 @@
-# Local stack shaped like production (see deploy/README.md):
+# Local stack shaped like production (see "Deployment requirements" in README.md):
 # oauth2-proxy, the app and OPA share one network namespace, the way they
 # share a podman pod in production. Only oauth2-proxy's port 4180 is
 # published; the app and OPA are reachable only from inside.
